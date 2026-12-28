@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const { execFile } = require('child_process');
 const rateLimit = require('express-rate-limit');
 const db = require('../db/database');
 const { getOptionalUser, requireUser } = require('../lib/userAuth');
@@ -89,6 +91,9 @@ const phpLimiter = rateLimit({
   legacyHeaders: false,
   message: { success: false, error: 'Terlalu banyak permintaan eksekusi kode. Silakan tunggu 1 menit.' }
 });
+
+let activePhpExecutions = 0;
+const MAX_CONCURRENT_PHP_EXECUTIONS = 4;
 
 const sqlLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -575,7 +580,7 @@ router.post('/php/execute', phpLimiter, (req, res) => {
   }
 
   // Security check: block dangerous system execution and file/network access functions
-  const dangerousPatterns = /\b(shell_exec|exec|system|passthru|proc_open|popen|pcntl_exec|dl|eval|assert|include|require|include_once|require_once|file_put_contents|fwrite|fputs|unlink|rmdir|mkdir|rename|copy|chmod|chown|touch|symlink|link|curl_exec|curl_multi_exec|socket_create|socket_connect|fsockopen|pfsockopen|stream_socket_client|stream_socket_server|putenv|getenv|ini_set|mail|mb_send_mail|phpinfo|readfile|file_get_contents|fopen)\b/i;
+  const dangerousPatterns = /\b(shell_exec|exec|system|passthru|proc_open|popen|pcntl_exec|dl|eval|assert|include|require|include_once|require_once|file_put_contents|fwrite|fputs|unlink|rmdir|mkdir|rename|copy|chmod|chown|touch|symlink|link|curl_exec|curl_multi_exec|socket_create|socket_connect|fsockopen|pfsockopen|stream_socket_client|stream_socket_server|putenv|getenv|ini_set|mail|mb_send_mail|phpinfo|readfile|file_get_contents|fopen|highlight_file|opendir|readdir|closedir|php_uname|get_current_user|getmyuid|getmygid|getmypid|pcntl_\w+|posix_\w+)\b/i;
   if (dangerousPatterns.test(code)) {
     return res.status(403).json({
       success: false,
@@ -583,96 +588,135 @@ router.post('/php/execute', phpLimiter, (req, res) => {
     });
   }
 
-  const sandboxDir = path.join('/tmp', 'studyhub-php-sandbox');
+  if (activePhpExecutions >= MAX_CONCURRENT_PHP_EXECUTIONS) {
+    return res.status(429).json({
+      success: false,
+      error: 'Sandbox PHP sedang sibuk. Silakan coba lagi sebentar.'
+    });
+  }
+
+  // Isolate every run in its own unpredictable directory so concurrent
+  // executions cannot see each other's temporary scripts.
+  let sandboxDir;
   try {
-    if (!fs.existsSync(sandboxDir)) {
-      fs.mkdirSync(sandboxDir, { recursive: true, mode: 0o700 });
-    }
+    sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studyhub-php-'));
   } catch (err) {
     return res.status(500).json({ success: false, error: 'Gagal menyiapkan direktori sandbox.' });
   }
-
-  const tmpId = `php_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const tmpFilePath = path.join(sandboxDir, `${tmpId}.php`);
+  const tmpFilePath = path.join(sandboxDir, 'script.php');
 
   try {
-    fs.writeFileSync(tmpFilePath, code, { encoding: 'utf-8', mode: 0o600 });
+    fs.writeFileSync(tmpFilePath, code, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
   } catch (err) {
+    fs.rmSync(sandboxDir, { recursive: true, force: true });
     return res.status(500).json({ success: false, error: 'Gagal membuat berkas sementara.' });
   }
 
   const startTime = Date.now();
-  const { exec } = require('child_process');
 
   const disableFunctions = [
     'exec', 'passthru', 'shell_exec', 'system', 'proc_open', 'popen', 'pcntl_exec',
-    'curl_exec', 'curl_multi_exec', 'parse_ini_file', 'show_source', 'file_get_contents',
-    'file_put_contents', 'fopen', 'fwrite', 'fread', 'unlink', 'copy', 'rename',
-    'mkdir', 'rmdir', 'file', 'readfile', 'scandir', 'glob', 'chown', 'chmod',
-    'touch', 'link', 'symlink', 'putenv', 'getenv', 'phpinfo', 'dl', 'mail',
-    'mb_send_mail', 'socket_create', 'socket_connect', 'fsockopen', 'pfsockopen',
-    'stream_socket_client', 'stream_socket_server', 'assert'
+    'pcntl_fork', 'pcntl_signal', 'pcntl_alarm', 'pcntl_wait', 'pcntl_waitpid',
+    'posix_kill', 'posix_mkfifo', 'posix_setuid', 'posix_setgid', 'posix_getuid',
+    'posix_getgid', 'posix_getpid', 'posix_getppid', 'posix_uname',
+    'curl_exec', 'curl_multi_exec', 'parse_ini_file', 'show_source', 'highlight_file',
+    'file_get_contents', 'file_put_contents', 'fopen', 'fwrite', 'fread', 'unlink',
+    'copy', 'rename', 'mkdir', 'rmdir', 'file', 'readfile', 'scandir', 'glob',
+    'opendir', 'readdir', 'closedir', 'chown', 'chmod', 'touch', 'link', 'symlink',
+    'putenv', 'getenv', 'phpinfo', 'php_uname', 'get_current_user', 'getmyuid',
+    'getmygid', 'getmypid', 'dl', 'mail', 'mb_send_mail', 'socket_create',
+    'socket_connect', 'fsockopen', 'pfsockopen', 'stream_socket_client',
+    'stream_socket_server', 'assert'
   ].join(',');
 
-  const phpCmd = `php -d display_errors=1 -d max_execution_time=2 -d memory_limit=16M -d allow_url_fopen=0 -d allow_url_include=0 -d open_basedir="${sandboxDir}" -d disable_functions="${disableFunctions}" "${tmpFilePath}"`;
+  const disableClasses = [
+    'SplFileObject', 'SplFileInfo', 'DirectoryIterator', 'RecursiveDirectoryIterator',
+    'FilesystemIterator', 'PDO', 'Reflection', 'ReflectionClass', 'ReflectionFunction'
+  ].join(',');
 
-  exec(phpCmd, { timeout: 3000 }, (error, stdout, stderr) => {
-    const executionTimeMs = Date.now() - startTime;
+  const phpArgs = [
+    '-d', 'display_errors=1',
+    '-d', 'expose_php=0',
+    '-d', 'max_execution_time=2',
+    '-d', 'memory_limit=16M',
+    '-d', 'allow_url_fopen=0',
+    '-d', 'allow_url_include=0',
+    '-d', `open_basedir=${sandboxDir}`,
+    '-d', `disable_functions=${disableFunctions}`,
+    '-d', `disable_classes=${disableClasses}`,
+    tmpFilePath
+  ];
 
-    // Clean up temporary script
-    try {
-      if (fs.existsSync(tmpFilePath)) fs.unlinkSync(tmpFilePath);
-    } catch (e) {
-      // ignore unlink error
-    }
+  activePhpExecutions += 1;
+  execFile(
+    'php',
+    phpArgs,
+    {
+      timeout: 3000,
+      maxBuffer: 256 * 1024,
+      cwd: sandboxDir,
+      windowsHide: true,
+      // Do not leak server secrets (JWT/admin keys) into the sandbox environment.
+      env: { PATH: process.env.PATH || '/usr/bin:/bin', TMPDIR: sandboxDir }
+    },
+    (error, stdout, stderr) => {
+      activePhpExecutions -= 1;
+      const executionTimeMs = Date.now() - startTime;
 
-    if (error && error.killed) {
-      return res.json({
-        success: false,
-        error: 'Eksekusi dibatalkan: Waktu eksekusi melebihi batas maksimal 2 detik (kemungkinan Infinite Loop).',
-        executionTimeMs
+      try {
+        fs.rmSync(sandboxDir, { recursive: true, force: true });
+      } catch (e) {
+        // ignore cleanup error
+      }
+
+      if (error && error.killed) {
+        return res.json({
+          success: false,
+          error: 'Eksekusi dibatalkan: Waktu eksekusi melebihi batas maksimal 2 detik (kemungkinan Infinite Loop).',
+          executionTimeMs
+        });
+      }
+
+      if (error && error.code === 'ENOENT') {
+        return res.json({
+          success: false,
+          error: 'Runtime PHP tidak terpasang di server.',
+          executionTimeMs
+        });
+      }
+
+      const succeeded = !error || !stderr;
+      let pointsAwarded = 0;
+      let totalPoints;
+
+      if (succeeded && authedUser) {
+        const cleanTopic =
+          typeof topicId === 'string' && /^[a-z0-9_-]{2,40}$/i.test(topicId.trim())
+            ? topicId.trim().toLowerCase()
+            : 'custom_php_run';
+        const reward = awardPointsOnce({
+          userId: authedUser.id,
+          sourceType: 'php_topic',
+          sourceKey: cleanTopic,
+          semester: 0,
+          subjectSlug: 'alpro',
+          points: cleanTopic === 'custom_php_run' ? 15 : 20,
+          label: `PHP Training: ${String(topicTitle || cleanTopic).slice(0, 60)}`
+        });
+        pointsAwarded = reward.pointsAdded;
+        totalPoints = reward.totalPoints;
+      }
+
+      res.json({
+        success: succeeded,
+        output: stdout,
+        error: stderr || (error ? error.message : null),
+        executionTimeMs,
+        pointsAwarded,
+        totalPoints
       });
     }
-
-    if (error && error.code === 127) {
-      return res.json({
-        success: false,
-        error: 'Runtime PHP tidak terpasang di server.',
-        executionTimeMs
-      });
-    }
-
-    const succeeded = !error || !stderr;
-    let pointsAwarded = 0;
-    let totalPoints;
-
-    if (succeeded && authedUser) {
-      const cleanTopic =
-        typeof topicId === 'string' && /^[a-z0-9_-]{2,40}$/i.test(topicId.trim())
-          ? topicId.trim().toLowerCase()
-          : 'custom_php_run';
-      const reward = awardPointsOnce({
-        userId: authedUser.id,
-        sourceType: 'php_topic',
-        sourceKey: cleanTopic,
-        semester: 0,
-        subjectSlug: 'alpro',
-        points: cleanTopic === 'custom_php_run' ? 15 : 20,
-        label: `PHP Training: ${String(topicTitle || cleanTopic).slice(0, 60)}`
-      });
-      pointsAwarded = reward.pointsAdded;
-      totalPoints = reward.totalPoints;
-    }
-
-    res.json({
-      success: succeeded,
-      output: stdout,
-      error: stderr || (error ? error.message : null),
-      executionTimeMs,
-      pointsAwarded,
-      totalPoints
-    });
-  });
+  );
 });
 
 module.exports = router;

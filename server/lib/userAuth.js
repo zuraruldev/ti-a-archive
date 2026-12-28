@@ -1,7 +1,19 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const db = require('../db/database');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'studyhub-super-secret-key-2026';
+function resolveSecret(envName) {
+  const value = process.env[envName]?.trim();
+  if (value) return value;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(`${envName} wajib diatur di lingkungan produksi.`);
+  }
+  // Development/test only: an ephemeral per-process secret, never a known fallback.
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const JWT_SECRET = resolveSecret('JWT_SECRET');
+const ADMIN_SECRET = resolveSecret('ADMIN_SECRET_KEY');
 
 /**
  * Extracts and verifies the logged-in user from Authorization: Bearer <token>.
@@ -38,6 +50,8 @@ function requireUser(req, res, next) {
 
 module.exports = {
   JWT_SECRET,
+  ADMIN_SECRET,
+  resolveSecret,
   getOptionalUser,
   requireUser
 };

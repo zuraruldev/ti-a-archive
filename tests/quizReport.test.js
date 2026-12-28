@@ -8,7 +8,7 @@ const adminRoutes = require('../server/routes/admin');
 const db = require('../server/db/database');
 const seedDatabase = require('../server/db/seeders');
 
-const ADMIN_KEY = process.env.ADMIN_SECRET_KEY || 'studyhub-admin-secret-2026';
+const { ADMIN_SECRET: ADMIN_KEY } = require('../server/lib/userAuth');
 
 function createTestServer() {
   const app = express();

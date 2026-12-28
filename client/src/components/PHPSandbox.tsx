@@ -1130,7 +1130,7 @@ export const PHPSandbox: React.FC<PHPSandboxProps> = ({ user = null, onPointsEar
                     width={600}
                     height={340}
                     className="w-full h-[340px] bg-white rounded-lg"
-                    sandbox="allow-same-origin allow-forms allow-scripts"
+                    sandbox="allow-forms allow-scripts"
                   />
                 ) : (
                   <pre className="p-4 rounded-lg bg-[#16171C] font-mono text-[13px] text-[#E2E4E9] min-h-[300px] max-h-[340px] overflow-auto whitespace-pre-wrap leading-relaxed">
