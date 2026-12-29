@@ -22,8 +22,7 @@ const { formatBytes, ALLOWED_EXTS } = require('../../scripts/sync-materials');
 const parseMaterialMultipart = createMultipartParser({ maxBytes: 50 * 1024 * 1024 }); // 50MB for PDFs/PPTs
 const MATERIALS_STORAGE_ROOT = path.resolve(__dirname, '..', 'storage', 'materials');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'studyhub-super-secret-key-2026';
-const ADMIN_SECRET = process.env.ADMIN_SECRET_KEY || 'studyhub-admin-secret-2026';
+const { JWT_SECRET, ADMIN_SECRET } = require('../lib/userAuth');
 
 function adminAuth(req, res, next) {
   // 1. Check Bearer JWT token
