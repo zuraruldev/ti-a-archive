@@ -28,8 +28,17 @@ function seedDatabase(options = {}) {
   `);
 
   const insertQuestion = db.prepare(`
-    INSERT OR REPLACE INTO questions (id, subject_slug, subtopic, question_text, code_snippet, options_json, correct_index, explanation, points)
+    INSERT INTO questions (id, subject_slug, subtopic, question_text, code_snippet, options_json, correct_index, explanation, points)
     VALUES (@id, @subject_slug, @subtopic, @question_text, @code_snippet, @options_json, @correct_index, @explanation, @points)
+    ON CONFLICT(id) DO UPDATE SET
+      subject_slug = excluded.subject_slug,
+      subtopic = excluded.subtopic,
+      question_text = excluded.question_text,
+      code_snippet = excluded.code_snippet,
+      options_json = excluded.options_json,
+      correct_index = excluded.correct_index,
+      explanation = excluded.explanation,
+      points = excluded.points
   `);
 
   const seedTransaction = db.transaction(() => {

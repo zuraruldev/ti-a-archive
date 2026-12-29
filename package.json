@@ -9,7 +9,7 @@
     "dev": "concurrently \"node server/server.js\" \"cd client && npm run dev\"",
     "sync": "node scripts/sync-materials.js",
     "seed": "node server/db/seeders.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
   },
   "keywords": [
     "studyhub",

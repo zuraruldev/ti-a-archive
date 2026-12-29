@@ -72,6 +72,11 @@ test('POST /api/quiz/report validates input and persists reports in SQLite', asy
     assert.strictEqual(saved.subject_slug, sampleQuestion.subject_slug);
     assert.strictEqual(saved.user_id, null);
 
+    // 4b. Re-running seedDatabase() must preserve existing question reports (no ON DELETE CASCADE wipe)
+    seedDatabase({ skipSync: true });
+    const afterReseed = db.prepare('SELECT id FROM question_reports WHERE id = ?').get(saved.id);
+    assert.ok(afterReseed, 'Expected report to survive seedDatabase() re-runs');
+
     // 5. Admin GET /api/admin/reports rejects unauthenticated requests
     const unauthReportsRes = await fetch(`http://localhost:${port}/api/admin/reports`);
     assert.strictEqual(unauthReportsRes.status, 403);
